@@ -1,0 +1,11 @@
+The Lethe Archive
+
+"Dingus the cat" by alwayshasbean
+https://poly.pizza/m/4dXgbKLHD9
+Creative Commons Attribution 3.0 Unported
+https://creativecommons.org/licenses/by/3.0/
+
+Game adaptation: The mesh was reoriented and scaled for Unreal Engine.
+The game adds a side-to-side sway and lighting for the Curator encounter.
+
+The Curator's 120 BPM theme is original music made for this game.

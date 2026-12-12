@@ -1,6 +1,9 @@
 #include "ArchiveGame.h"
+#include "ArchiveCourseUI.h"
 #include "Camera/CameraComponent.h"
+#include "Components/AudioComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/SphereComponent.h"
 #include "Components/SpotLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -23,6 +26,7 @@
 
 namespace
 {
+    const FLinearColor CuratorLight(1.f, 0.56f, 0.34f);
     AArchiveGameMode* Game(const UObject* Context)
     { return Cast<AArchiveGameMode>(UGameplayStatics::GetGameMode(Context)); }
 
@@ -38,24 +42,30 @@ namespace
         TEXT("RECORD 03 / The archive was sealed while the witnesses were still inside."),
         TEXT("RECORD 04 / The coins were visitor tokens. The records were never for sale."),
         TEXT("RECORD 05 / Six fragments reconstruct the suppressed testimony."),
-        TEXT("RECORD 06 / The truth is complete. Carry it out. The exit is now unlocked.")
+        TEXT("RECORD 06 / Carry the testimony out once all six fragments are recovered.")
     };
 }
 
 AArchiveGameMode::AArchiveGameMode()
 {
     DefaultPawnClass = AArchivePlayer::StaticClass();
-    HUDClass = AArchiveHUD::StaticClass();
+    HUDClass = AArchiveCourseHUD::StaticClass();
 }
 
 void AArchiveGameMode::BeginPlay()
 {
     Super::BeginPlay();
     for (TActorIterator<AArchiveMaze> It(GetWorld()); It; ++It) { Maze = *It; break; }
-    if (!Maze) Maze = GetWorld()->SpawnActor<AArchiveMaze>();
+    if (!Maze)
+    {
+        UClass* MazeClass = LoadClass<AArchiveMaze>(nullptr, TEXT("/Game/Classroom/BP_ArchiveMaze.BP_ArchiveMaze_C"));
+        Maze = GetWorld()->SpawnActor<AArchiveMaze>(MazeClass ? MazeClass : AArchiveMaze::StaticClass());
+    }
     FActorSpawnParameters Params;
     Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    Curator = GetWorld()->SpawnActor<AArchiveCurator>(AArchiveMaze::Position(ArchiveRules::EnemyStart), FRotator(0,180,0), Params);
+    UClass* CuratorClass = LoadClass<AArchiveCurator>(nullptr, TEXT("/Game/Maxwell/BP_MaxwellCurator.BP_MaxwellCurator_C"));
+    Curator = GetWorld()->SpawnActor<AArchiveCurator>(CuratorClass ? CuratorClass : AArchiveCurator::StaticClass(),
+        AArchiveMaze::Position(ArchiveRules::EnemyStart), FRotator(0,180,0), Params);
     if (AArchivePlayer* P = Cast<AArchivePlayer>(UGameplayStatics::GetPlayerPawn(this, 0)))
     {
         P->SetActorLocation(AArchiveMaze::Position(ArchiveRules::Start));
@@ -71,6 +81,7 @@ void AArchiveGameMode::Lose()
 {
     if (!Progress.Active()) return;
     Progress.bLost = true;
+    if (Curator) Curator->StopTheme();
     Tell(TEXT("THE CURATOR FOUND YOU / Press R to start a fresh run."), 10000.f);
     if (Maze) Maze->PlayCue(TEXT("Capture"), Curator ? Curator->GetActorLocation() : FVector::ZeroVector, 0.7f);
 }
@@ -79,6 +90,7 @@ void AArchiveGameMode::Win()
 {
     if (Progress.TryEscape())
     {
+        if (Curator) Curator->StopTheme();
         Tell(TEXT("ARCHIVE RECOVERED / The suppressed testimony is safe. Press R to play again."), 10000.f);
         if (Maze) Maze->PlayCue(TEXT("Victory"), AArchiveMaze::Position(ArchiveRules::Exit), 0.6f);
     }
@@ -110,31 +122,22 @@ AArchivePlayer::AArchivePlayer()
 void AArchivePlayer::SetupPlayerInputComponent(UInputComponent* Input)
 {
     Super::SetupPlayerInputComponent(Input);
-    Input->BindAxis("MoveForward", this, &AArchivePlayer::MoveForward);
-    Input->BindAxis("MoveRight", this, &AArchivePlayer::MoveRight);
-    Input->BindAxis("LookYaw", this, &AArchivePlayer::LookYaw);
-    Input->BindAxis("LookPitch", this, &AArchivePlayer::LookPitch);
-    Input->BindAction("Sprint", IE_Pressed, this, &AArchivePlayer::SprintOn);
-    Input->BindAction("Sprint", IE_Released, this, &AArchivePlayer::SprintOff);
-    Input->BindAction("Flashlight", IE_Pressed, this, &AArchivePlayer::ToggleLight);
-    Input->BindAction("Interact", IE_Pressed, this, &AArchivePlayer::Interact);
-    Input->BindAction("Decoy", IE_Pressed, this, &AArchivePlayer::Decoy);
-    Input->BindAction("Pulse", IE_Pressed, this, &AArchivePlayer::Pulse);
-    Input->BindAction("Restart", IE_Pressed, this, &AArchivePlayer::RestartRun);
+    // All 11 player inputs (4 movement/camera axes + 7 discrete actions) execute natively in BP_ArchivePlayer.
 }
 
+bool AArchivePlayer::IsRunActive() const
+{ return Game(this) && Game(this)->Progress.Active(); }
+
 void AArchivePlayer::MoveForward(float V)
-{ if (Game(this) && Game(this)->Progress.Active()) AddMovementInput(GetActorForwardVector(), V); }
+{ if (IsRunActive()) AddMovementInput(GetActorForwardVector(), V); }
 void AArchivePlayer::MoveRight(float V)
-{ if (Game(this) && Game(this)->Progress.Active()) AddMovementInput(GetActorRightVector(), V); }
+{ if (IsRunActive()) AddMovementInput(GetActorRightVector(), V); }
 void AArchivePlayer::LookYaw(float V) { AddControllerYawInput(V); }
 void AArchivePlayer::LookPitch(float V) { AddControllerPitchInput(V); }
-void AArchivePlayer::SprintOn() { bWantsSprint = true; }
-void AArchivePlayer::SprintOff() { bWantsSprint = false; }
 void AArchivePlayer::ToggleLight()
-{ if (Game(this) && Game(this)->Progress.Active()) { bLightOn = !bLightOn; Flashlight->SetVisibility(bLightOn); } }
+{ if (IsRunActive()) { bLightOn = !bLightOn; Flashlight->SetVisibility(bLightOn); } }
 void AArchivePlayer::Interact()
-{ if (Game(this) && Game(this)->Progress.Active() && Game(this)->Maze) Game(this)->Maze->UseNearby(this); }
+{ if (IsRunActive() && Game(this)->Maze) Game(this)->Maze->UseNearby(this); }
 void AArchivePlayer::RestartRun()
 { UGameplayStatics::OpenLevel(this, FName(*UGameplayStatics::GetCurrentLevelName(this))); }
 
@@ -191,8 +194,17 @@ void AArchivePlayer::Pulse()
 AArchivePickup::AArchivePickup()
 {
     PrimaryActorTick.bCanEverTick = true;
+    CollectionSphere = CreateDefaultSubobject<USphereComponent>(TEXT("CollectionSphere"));
+    RootComponent = CollectionSphere;
+    // The player's capsule has radius 34 cm. A 51 cm sphere gives an 85 cm reach at its centre.
+    CollectionSphere->InitSphereRadius(51.f);
+    CollectionSphere->SetCollisionObjectType(ECC_WorldDynamic);
+    CollectionSphere->SetCollisionResponseToAllChannels(ECR_Ignore);
+    CollectionSphere->SetCollisionResponseToChannel(ECC_Pawn, ECR_Overlap);
+    CollectionSphere->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    CollectionSphere->SetGenerateOverlapEvents(true);
     Mesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Pickup"));
-    RootComponent = Mesh;
+    Mesh->SetupAttachment(CollectionSphere);
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Ball(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
     Mesh->SetStaticMesh(Ball.Object);
     Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -210,25 +222,41 @@ void AArchivePickup::Configure(bool IsShard, int32 Id)
         Apply(Mesh, TEXT("Shard"));
     }
     else { Mesh->SetWorldScale3D(FVector(0.40f,0.12f,0.40f)); Apply(Mesh,TEXT("Gold")); }
+    // Enable the overlap only after the kind and ID are assigned.
+    CollectionSphere->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
 }
 
-void AArchivePickup::Tick(float Dt)
+bool AArchivePickup::IsRunActive() const
+{ return Game(this) && Game(this)->Progress.Active(); }
+
+USoundAttenuation* AArchivePickup::GetPickupAttenuation() const
 {
-    Super::Tick(Dt);
     AArchiveGameMode* GM = Game(this);
-    if (!GM || !GM->Progress.Active()) return;
-    AddActorLocalRotation(FRotator(0,75.f*Dt,0));
-    SetActorLocation(BasePosition+FVector(0,0,8.f*FMath::Sin(GetWorld()->TimeSeconds*2.f+PickupId)));
-    AArchivePlayer* P = Cast<AArchivePlayer>(UGameplayStatics::GetPlayerPawn(this,0));
-    if (!P || FVector::Dist2D(P->GetActorLocation(),BasePosition)>85.f) return;
+    return (GM && GM->Maze) ? GM->Maze->CueAttenuation : nullptr;
+}
+
+bool AArchivePickup::TryCollectCoin(AArchivePlayer* Player)
+{
+    AArchiveGameMode* GM = Game(this);
+    if (!Player || Player != UGameplayStatics::GetPlayerPawn(this, 0) || !GM || !GM->Progress.Active()) return false;
     const bool WasDecoy = GM->Progress.bDecoyUnlocked, WasPulse = GM->Progress.bPulseUnlocked;
-    const bool Collected = bShard ? GM->Progress.CollectShard(PickupId) : GM->Progress.CollectCoin(PickupId);
-    if (!Collected) return;
-    if (bShard) GM->Tell(ShardText[PickupId],8.f);
-    else if (!WasPulse && GM->Progress.bPulseUnlocked) GM->Tell(TEXT("400 POINTS / Memory Pulse unlocked: 2 uses. Press SPACE near the Curator."),7.f);
-    else if (!WasDecoy && GM->Progress.bDecoyUnlocked) GM->Tell(TEXT("200 POINTS / Sound decoys unlocked: 3 uses. Press Q to place one."),7.f);
-    if (GM->Maze) GM->Maze->PlayCue(bShard ? TEXT("Shard") : TEXT("Coin"), BasePosition, 0.35f);
-    Destroy();
+    if (!GM->Progress.CollectCoin(PickupId)) return false;
+    if (!WasPulse && GM->Progress.bPulseUnlocked)
+        GM->Tell(TEXT("400 POINTS / Memory Pulse unlocked: 2 uses. Press SPACE near the Curator."), 7.f);
+    else if (!WasDecoy && GM->Progress.bDecoyUnlocked)
+        GM->Tell(TEXT("200 POINTS / Sound decoys unlocked: 3 uses. Press Q to place one."), 7.f);
+    UE_LOG(LogTemp, Verbose, TEXT("BP_ArchivePickup collected coin id=%d score=%d"), PickupId, GM->Progress.Score);
+    return true;
+}
+
+bool AArchivePickup::TryCollectShard(AArchivePlayer* Player)
+{
+    AArchiveGameMode* GM = Game(this);
+    if (!Player || Player != UGameplayStatics::GetPlayerPawn(this, 0) || !GM || !GM->Progress.Active()) return false;
+    if (!GM->Progress.CollectShard(PickupId)) return false;
+    GM->Tell(ShardText[PickupId], 8.f);
+    UE_LOG(LogTemp, Verbose, TEXT("BP_ArchivePickup collected shard id=%d total=%d"), PickupId, GM->Progress.ShardsHeld);
+    return true;
 }
 
 AArchiveMaze::AArchiveMaze()
@@ -332,22 +360,24 @@ void AArchiveMaze::Build()
     Label(TEXT("POWER CONTROL [E]"),PowerControl+FVector(140,0,105),FRotator(0,180,0),FColor(255,198,95),22);
     Label(TEXT("ROTATE SHELF [E]"),ShelfControl+FVector(140,0,105),FRotator(0,180,0),FColor(255,198,95),22);
     Label(TEXT("EXIT / 6 SHARDS"),Position(ArchiveRules::Exit,220)+FVector(0,180,0),FRotator(0,-90,0),FColor(92,235,225),30);
-    Label(TEXT("ECHOES OF THE ARCHIVE"),Position({3,1},240)+FVector(0,-195,0),FRotator(0,90,0),FColor(245,212,143),25);
+    Label(TEXT("THE LETHE ARCHIVE"),Position({3,1},240)+FVector(0,-195,0),FRotator(0,90,0),FColor(245,212,143),25);
     Light(Position(ArchiveRules::Start,270),FLinearColor(0.5f,0.75f,1.f),6000.f);
     ExitArch->SetWorldLocation(Position(ArchiveRules::Exit,15));
     ExitArch->SetWorldScale3D(FVector(2.f,2.f,0.15f));
     ExitLight->SetWorldLocation(Position(ArchiveRules::Exit,210));
     ExitLight->SetLightColor(FLinearColor(1.f,0.15f,0.08f));
+    UClass* PickupClass = LoadClass<AArchivePickup>(nullptr, TEXT("/Game/Classroom/BP_ArchivePickup.BP_ArchivePickup_C"));
+    if (!ensureMsgf(PickupClass, TEXT("The classroom pickup Blueprint is missing."))) return;
     ArchiveRules::Cell Coins[ArchiveRules::CoinCount];
     const int Count = ArchiveRules::CoinCells(Coins);
     for (int I=0; I<Count; ++I)
     {
-        AArchivePickup* P = GetWorld()->SpawnActor<AArchivePickup>(Position(Coins[I],100),FRotator::ZeroRotator);
+        AArchivePickup* P = GetWorld()->SpawnActor<AArchivePickup>(PickupClass,Position(Coins[I],100),FRotator::ZeroRotator);
         if (P) P->Configure(false,I);
     }
     for (int I=0; I<ArchiveRules::ShardCount; ++I)
     {
-        AArchivePickup* P = GetWorld()->SpawnActor<AArchivePickup>(Position(ArchiveRules::Shards[I],110),FRotator::ZeroRotator);
+        AArchivePickup* P = GetWorld()->SpawnActor<AArchivePickup>(PickupClass,Position(ArchiveRules::Shards[I],110),FRotator::ZeroRotator);
         if (P) P->Configure(true,I);
         Light(Position(ArchiveRules::Shards[I],180),FLinearColor(0.04f,0.85f,1.f),3200.f);
     }
@@ -384,6 +414,25 @@ FString AArchiveMaze::InteractionPrompt(const AArchivePlayer* P) const
     return FString();
 }
 
+FVector AArchiveMaze::GetShortcutWorldLocation(bool bPower, bool bIsOpen) const
+{
+    const ArchiveRules::Cell Door = bPower ? ArchiveRules::PowerDoor : ArchiveRules::ShelfDoor;
+    return Position(Door, bPower && bIsOpen ? 520.f : 175.f) + FVector(0, (!bPower && bIsOpen) ? 190.f : 0.f, 0);
+}
+
+FRotator AArchiveMaze::GetShortcutWorldRotation(bool bPower, bool bIsOpen) const
+{
+    return FRotator(0, (!bPower && bIsOpen) ? 90.f : 0.f, 0);
+}
+
+void AArchiveMaze::ApplyShortcutState_Implementation(bool bPower, bool bIsOpen)
+{
+    UStaticMeshComponent* M = bPower ? PowerGate : Shelf;
+    if (!M) return;
+    M->SetCollisionEnabled(bIsOpen ? ECollisionEnabled::NoCollision : ECollisionEnabled::QueryAndPhysics);
+    M->SetWorldLocationAndRotation(GetShortcutWorldLocation(bPower, bIsOpen), GetShortcutWorldRotation(bPower, bIsOpen));
+}
+
 void AArchiveMaze::UseNearby(AArchivePlayer* P)
 {
     AArchiveGameMode* GM = Game(this);
@@ -393,18 +442,21 @@ void AArchiveMaze::UseNearby(AArchivePlayer* P)
     const ArchiveRules::Cell Door = Power ? ArchiveRules::PowerDoor : ArchiveRules::ShelfDoor;
     if (Open && DoorOccupied(Door)) { GM->Tell(TEXT("Doorway occupied / Cannot close this shortcut.")); return; }
     Open = !Open;
-    UStaticMeshComponent* M = Power ? PowerGate : Shelf;
-    M->SetCollisionEnabled(Open ? ECollisionEnabled::NoCollision : ECollisionEnabled::QueryAndPhysics);
-    M->SetWorldRotation(FRotator(0,(!Power && Open)?90.f:0.f,0));
-    M->SetWorldLocation(Position(Door,Power && Open ? 520.f : 175.f)+FVector(0,(!Power && Open)?190.f:0.f,0));
+    ApplyShortcutState(Power, Open);
     GM->Tell(Open ? TEXT("Shortcut opened / The Curator can use it too.") : TEXT("Shortcut closed / Other routes remain open."));
     PlayCue(TEXT("Switch"),P->GetActorLocation());
 }
 
 void AArchiveMaze::PlayCue(const TCHAR* Asset, FVector Location, float Volume)
 {
-    const FString Path = FString::Printf(TEXT("/Game/Audio/A_%s.A_%s"),Asset,Asset);
-    if (USoundBase* Sound = LoadObject<USoundBase>(nullptr,*Path)) UGameplayStatics::PlaySoundAtLocation(this,Sound,Location,Volume,1.f,0.f,CueAttenuation);
+    const FString Path = FCString::Strcmp(Asset,TEXT("Coin")) == 0
+        ? TEXT("/Game/Audio/SC_Coin.SC_Coin")
+        : FString::Printf(TEXT("/Game/Audio/A_%s.A_%s"),Asset,Asset);
+    if (USoundBase* Sound = LoadObject<USoundBase>(nullptr,*Path))
+    {
+        UE_LOG(LogTemp,Verbose,TEXT("Archive positional audio: %s volume=%.2f"),*Sound->GetPathName(),Volume);
+        UGameplayStatics::PlaySoundAtLocation(this,Sound,Location,Volume,1.f,0.f,CueAttenuation);
+    }
 }
 
 void AArchiveMaze::Tick(float Dt)
@@ -433,12 +485,47 @@ AArchiveCurator::AArchiveCurator()
     Capsule->InitCapsuleSize(42,80); Capsule->SetCollisionProfileName(TEXT("Pawn")); RootComponent = Capsule;
     Body = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("CuratorBody"));
     Body->SetupAttachment(RootComponent);
-    static ConstructorHelpers::FObjectFinder<UStaticMesh> Shape(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
-    Body->SetStaticMesh(Shape.Object); Body->SetRelativeScale3D(FVector(0.85f,0.85f,1.8f));
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> Cat(TEXT("/Game/Maxwell/SM_Maxwell.SM_Maxwell"));
+    Body->SetStaticMesh(Cat.Object);
+    Body->SetRelativeScale3D(FVector(1.5f));
+    Body->SetRelativeLocation(FVector(0,0,-65));
     Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-    UPointLightComponent* Glow = CreateDefaultSubobject<UPointLightComponent>(TEXT("DangerGlow"));
-    Glow->SetupAttachment(RootComponent); Glow->SetRelativeLocation(FVector(0,0,60));
-    Glow->SetLightColor(FLinearColor(1.f,0.02f,0.01f)); Glow->SetIntensity(4000); Glow->SetAttenuationRadius(500); Glow->SetCastShadows(false);
+    Glow = CreateDefaultSubobject<UPointLightComponent>(TEXT("DangerGlow"));
+    Glow->SetupAttachment(RootComponent); Glow->SetRelativeLocation(FVector(100,0,55));
+    Glow->SetLightColor(CuratorLight);
+    Glow->SetIntensity(850.f);
+    Glow->SetAttenuationRadius(500.f);
+    Glow->SetCastShadows(false);
+
+    ThemeAudio = CreateDefaultSubobject<UAudioComponent>(TEXT("MaxwellTheme"));
+    ThemeAudio->SetupAttachment(RootComponent);
+    ThemeAudio->bAutoActivate = false;
+    ThemeAudio->bStopWhenOwnerDestroyed = true;
+    ThemeAudio->bOverrideAttenuation = true;
+    ThemeAudio->AttenuationOverrides.bAttenuate = true;
+    ThemeAudio->AttenuationOverrides.bSpatialize = true;
+    ThemeAudio->AttenuationOverrides.AttenuationShapeExtents = FVector(200.f,0.f,0.f);
+    ThemeAudio->AttenuationOverrides.FalloffDistance = 1400.f;
+    ThemeAudio->VolumeMultiplier = 0.7f;
+    static ConstructorHelpers::FObjectFinder<USoundBase> Theme(TEXT("/Game/Maxwell/S_MaxwellTheme.S_MaxwellTheme"));
+    ThemeAudio->SetSound(Theme.Object);
+}
+
+void AArchiveCurator::BeginPlay()
+{
+    Super::BeginPlay();
+    ThemeAudio->Play();
+}
+
+void AArchiveCurator::StopTheme()
+{
+    ThemeAudio->Stop();
+}
+
+bool AArchiveCurator::ShouldAnimateSway() const
+{
+    AArchiveGameMode* GM = Game(this);
+    return GM && GM->Progress.Active() && State != ECuratorState::Stunned;
 }
 
 FString AArchiveCurator::StateName() const
@@ -453,7 +540,12 @@ FString AArchiveCurator::StateName() const
 }
 
 void AArchiveCurator::Stun(float Seconds)
-{ StunUntil = GetWorld()->GetTimeSeconds()+Seconds; State = ECuratorState::Stunned; }
+{
+    StunUntil = GetWorld()->GetTimeSeconds()+Seconds;
+    State = ECuratorState::Stunned;
+    ThemeAudio->SetPaused(true);
+    Glow->SetLightColor(FLinearColor(0.2f,0.82f,1.f));
+}
 
 void AArchiveCurator::Sense(AArchiveGameMode* GM, AArchivePlayer* P)
 {
@@ -488,14 +580,15 @@ void AArchiveCurator::Tick(float Dt)
     AArchivePlayer* P = Cast<AArchivePlayer>(UGameplayStatics::GetPlayerPawn(this,0));
     if (!GM || !P || !GM->Maze || !GM->Progress.Active()) return;
     const float Time = GetWorld()->GetTimeSeconds();
-    if (Time < StunUntil)
+    if (Time < StunUntil) return;
+    if (State == ECuratorState::Stunned)
     {
-        if (!bMaterialInitialized || !bStunMaterial) Apply(Body,TEXT("Shard"));
-        bMaterialInitialized=true; bStunMaterial=true; return;
+        ThemeAudio->SetPaused(false);
+        Glow->SetLightColor(CuratorLight);
+        State = ECuratorState::Search;
+        MemoryUntil = Time + 3.f;
     }
-    if (!bMaterialInitialized || bStunMaterial) Apply(Body,TEXT("Enemy"));
-    bMaterialInitialized=true; bStunMaterial=false;
-    if (State == ECuratorState::Stunned) { State = ECuratorState::Search; MemoryUntil=Time+3.f; }
+    // 120 BPM sway runs natively in BP_MaxwellCurator's Blueprint Event Tick.
     if (Time >= SenseAt) { Sense(GM,P); SenseAt=Time+0.15f; }
     if (FVector::Dist2D(GetActorLocation(),P->GetActorLocation())<100.f && GM->Maze->ClearSight(GetActorLocation(),P->GetActorLocation(),this))
     { GM->Lose(); return; }
@@ -540,13 +633,13 @@ void AArchiveHUD::DrawHUD()
     auto Text = [this,S](const FString& T,FLinearColor C,float X,float Y,float Scale=1.f)
     { DrawText(T,C,X,Y,GEngine->GetMediumFont(),S*Scale*1.2f,false); };
     DrawRect(FLinearColor(0.012f,0.020f,0.027f,0.88f),0,0,W,115*S);
-    Text(TEXT("E C H O E S  /  T H E  A R C H I V E"),Ivory,32*S,17*S,1.0f);
+    Text(TEXT("T H E   L E T H E   A R C H I V E"),Ivory,32*S,17*S,1.0f);
     Text(FString::Printf(TEXT("SCORE  %03d     COINS  %02d / 60"),GM->Progress.Score,GM->Progress.Coins),Gold,32*S,52*S);
     Text(FString::Printf(TEXT("MEMORY SHARDS  %d / 6"),GM->Progress.ShardsHeld),Cyan,32*S,82*S);
     Text(GM->Progress.ShardsHeld==6 ? TEXT("EXIT UNLOCKED / Return to the green pad") : TEXT("OBJECTIVE / Find all 6 cyan memory shards"),Ivory,W-460*S,24*S,0.92f);
     Text(P->bLightOn ? TEXT("FLASHLIGHT ON / More visible") : TEXT("FLASHLIGHT OFF / Less visible"),Gold,W-460*S,56*S,0.85f);
     if (GM->Curator && FVector::Dist2D(P->GetActorLocation(),GM->Curator->GetActorLocation())<2000.f)
-        Text(TEXT("CURATOR / ")+GM->Curator->StateName(),FLinearColor(1,0.32f,0.24f),W-460*S,83*S,0.85f);
+        Text(TEXT("MAXWELL / ")+GM->Curator->StateName(),FLinearColor(1,0.32f,0.24f),W-460*S,83*S,0.85f);
     DrawRect(FLinearColor(0.012f,0.020f,0.027f,0.9f),0,H-109*S,W,109*S);
     const FString D = GM->Progress.bDecoyUnlocked ? FString::Printf(TEXT("[Q] DECOY  %d uses"),GM->Progress.Decoys) : TEXT("[Q] DECOY  Locked / 200 pts");
     const float Cooldown = FMath::Max(0.f,P->PulseReadyAt-GetWorld()->GetTimeSeconds());
